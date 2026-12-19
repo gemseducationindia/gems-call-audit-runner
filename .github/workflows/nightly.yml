@@ -37,7 +37,11 @@ jobs:
           python -c "import json; c=json.load(open('calls.json')); print(len(c), 'calls in calls.json')"
       - name: Missing calls into the CRM
         continue-on-error: true
-        run: python crm_sync.py --apply > ../crm.log 2>&1 && echo "crm_sync ok" || { echo "crm_sync failed"; exit 1; }
+        run: |
+          python crm_sync.py --apply > ../crm.log 2>&1 && R=0 || R=$?
+          # counts line and the error type only (never the message, which can hold call data)
+          grep -oE '^added [0-9]+ call logs, corrected [0-9]+ logs, skipped [0-9]+' ../crm.log || true
+          [ $R -eq 0 ] && echo "crm_sync ok" || { echo "crm_sync failed (exit $R): $(grep -oE '^[A-Za-z_.]+(Error|Exception|Timeout)[A-Za-z]*' ../crm.log | tail -1)"; exit 1; }
       - name: Recordings
         run: python fetch_recordings.py --days 3 --untranscribed > ../fetch.log 2>&1 && echo "recordings ok" || { echo "fetch_recordings failed"; exit 1; }
       - name: Transcribe on Groq

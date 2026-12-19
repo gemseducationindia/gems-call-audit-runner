@@ -26,4 +26,5 @@ jobs:
       - run: pip install -q -r requirements.txt > /dev/null
       - if: github.event_name == 'schedule'
         run: python sync.py --days 1 > ../sync.log 2>&1 && echo "sync ok"
-      - run: python crm_sync.py --since "${{ github.event_name == 'schedule' && '2026-09-01' || inputs.since }}" ${{ (github.event_name == 'schedule' || inputs.apply) && '--apply' || '' }} > ../crm.log 2>&1 && echo "crm_sync ok" || { echo "crm_sync failed"; exit 1; }
+      - run: python crm_sync.py --since "${{ github.event_name == 'schedule' && '2026-09-01' || inputs.since }}" ${{ (github.event_name == 'schedule' || inputs.apply) && '--apply' || '' }} > ../crm.log 2>&1 && echo "crm_sync ok" || { echo "crm_sync failed: $(grep -oE '^[A-Za-z_.]+(Error|Exception|Timeout)[A-Za-z]*' ../crm.log | tail -1)"; exit 1; }
+          grep -oE '^added [0-9]+ call logs, corrected [0-9]+ logs, skipped [0-9]+' ../crm.log || true

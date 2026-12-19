@@ -1,0 +1,56 @@
+# Call audit nightly job, run here because this repo is PUBLIC (free Actions minutes); the data and code stay in the
+# PRIVATE repo gems-call-audit-data, checked out with DATA_TOKEN. Logs are public, so every script's output goes to a
+# file that is never printed or uploaded; the log shows step results and counts only.
+# Started by the CRM timer (Server Script, 3:30 am IST); GitHub's own cron below is a backup.
+name: Nightly sync
+on:
+  schedule: [{cron: "30 23 * * *"}]   # 23:30 UTC = 05:00 IST backup (GitHub's cron often runs late)
+  workflow_dispatch:
+    inputs:
+      since: {description: "One-off backfill: re-read Exotel calls from this date (YYYY-MM-DD); blank = last 14 days", required: false, default: ""}
+      max_minutes: {description: "Stop starting new transcriptions after this many minutes", required: false, default: "240"}
+concurrency: {group: call-audit, cancel-in-progress: false}
+permissions: {contents: read}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      CRM_TOKEN: ${{ secrets.CRM_TOKEN }}
+      EXOTEL_TOKEN: ${{ secrets.EXOTEL_TOKEN }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      AUDIT_KEYS: ${{ secrets.AUDIT_KEYS }}
+      SITE_TOKEN: ${{ secrets.SITE_TOKEN }}
+      SINCE: ${{ inputs.since }}
+      MAXMIN: ${{ inputs.max_minutes || '240' }}
+    defaults: {run: {working-directory: data}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: gemseducationindia/gems-call-audit-data, token: "${{ secrets.DATA_TOKEN }}", path: data}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: data/requirements.txt}
+      - run: pip install -q -r requirements.txt > /dev/null
+      - name: Exotel + CRM calls
+        run: |
+          if [ -n "$SINCE" ]; then A="--since $SINCE"; else A="--days 14"; fi
+          python sync.py $A > ../sync.log 2>&1 || { echo "sync.py failed"; exit 1; }
+          python -c "import json; c=json.load(open('calls.json')); print(len(c), 'calls in calls.json')"
+      - name: Missing calls into the CRM
+        continue-on-error: true
+        run: python crm_sync.py --apply > ../crm.log 2>&1 && echo "crm_sync ok" || { echo "crm_sync failed"; exit 1; }
+      - name: Recordings
+        run: python fetch_recordings.py --days 3 --untranscribed > ../fetch.log 2>&1 && echo "recordings ok" || { echo "fetch_recordings failed"; exit 1; }
+      - name: Transcribe on Groq
+        run: |
+          python transcribe.py --max-minutes "$MAXMIN" > ../transcribe.log 2>&1 || { echo "transcribe.py failed"; F=1; }
+          grep -oE '^[0-9]+ recordings to transcribe|transcribed [0-9]+ calls in [0-9.]+ min; [0-9]+ skipped|time limit reached|Groq asks to wait [0-9]+ min' ../transcribe.log || true
+          exit ${F:-0}
+      - name: Save calls and transcripts (private repo)
+        if: ${{ !cancelled() }}
+        run: |
+          git config user.name "GEMS Call Audit bot"; git config user.email "gemseducationindia@users.noreply.github.com"
+          git add calls.json transcripts
+          git diff --cached --quiet && echo "nothing new" || { git commit -q -m "Nightly sync: calls and transcripts"; for i in 1 2 3; do git pull -q --rebase && git push -q && echo saved && break; sleep 10; done; }
+      - name: Publish the site
+        if: ${{ !cancelled() }}
+        run: bash deploy.sh > ../deploy.log 2>&1 && echo published || { echo "deploy failed"; exit 1; }

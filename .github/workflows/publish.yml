@@ -1,0 +1,53 @@
+# Rebuild the encrypted call audit site after Claude's 5:30 am IST scoring pushes scores to the PRIVATE repo
+# gems-call-audit-data (to main, or a claude/ branch that is merged here). Runs in this PUBLIC repo for free minutes;
+# script output goes to files only (public logs).
+name: Publish site
+on:
+  schedule: [{cron: "40 1,3,5 * * *"}]   # 07:10, 09:10, 11:10 IST, after the scorer
+  workflow_dispatch:
+    inputs:
+      recordings: {description: "Also download the last 60 days of recordings (after a site reset)", type: boolean, default: false}
+      force: {description: "Publish even if nothing changed", type: boolean, default: false}
+concurrency: {group: call-audit, cancel-in-progress: false}
+permissions: {contents: read}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CRM_TOKEN: ${{ secrets.CRM_TOKEN }}
+      AUDIT_KEYS: ${{ secrets.AUDIT_KEYS }}
+      SITE_TOKEN: ${{ secrets.SITE_TOKEN }}
+      EXOTEL_TOKEN: ${{ secrets.EXOTEL_TOKEN }}
+    defaults: {run: {working-directory: data}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: gemseducationindia/gems-call-audit-data, token: "${{ secrets.DATA_TOKEN }}", path: data, fetch-depth: 0}
+      - name: Merge claude/ branches into main
+        id: merge
+        run: |
+          git config user.name "GEMS Call Audit bot"; git config user.email "gemseducationindia@users.noreply.github.com"
+          n=0
+          for b in $(git branch -r --format='%(refname:short)' | grep '^origin/claude/' || true); do
+            # only the scorer's branches: every changed file under scores/, gold/ or personas/
+            f=$(git diff --name-only HEAD..."$b"); [ -z "$f" ] && continue
+            echo "$f" | grep -qvE '^(scores|gold|personas)/' && continue
+            if git merge -q --no-edit "$b" > /dev/null 2>&1; then n=$((n+1)); git push -q origin --delete "${b#origin/}" > /dev/null 2>&1 || true
+            else git merge --abort > /dev/null 2>&1 || true; echo "could not merge one claude/ branch"; fi
+          done
+          [ $n -gt 0 ] && git push -q origin HEAD:main
+          echo "merged $n claude/ branches"
+          # publish only if scores/reviews/personas/site code changed since the last publish
+          last=$(git log -1 --format=%H --grep='^Published site' origin/main -- .published 2>/dev/null || true)
+          if [ -z "$last" ] || [ -n "$(git diff --name-only "$last" HEAD -- scores gold personas rubric web build.py publish.py calls.json transcripts)" ] || [ "${{ inputs.force }}" = "true" ]; then echo "go=1" >> "$GITHUB_OUTPUT"; else echo "nothing changed since last publish"; fi
+      - if: steps.merge.outputs.go == '1'
+        uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: data/requirements.txt}
+      - if: steps.merge.outputs.go == '1'
+        run: pip install -q -r requirements.txt > /dev/null
+      - if: steps.merge.outputs.go == '1' && inputs.recordings
+        run: python fetch_recordings.py --days 60 > ../fetch.log 2>&1 && echo "recordings ok"
+      - if: steps.merge.outputs.go == '1'
+        run: |
+          bash deploy.sh > ../deploy.log 2>&1 && echo published || { echo "deploy failed"; exit 1; }
+          date -u +%FT%TZ > .published; git add .published; git commit -q -m "Published site"; git pull -q --rebase && git push -q

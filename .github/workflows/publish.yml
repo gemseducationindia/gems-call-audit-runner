@@ -8,7 +8,7 @@ on:
     inputs:
       recordings: {description: "Also download the last 60 days of recordings (after a site reset)", type: boolean, default: false}
       force: {description: "Publish even if nothing changed", type: boolean, default: false}
-concurrency: {group: call-audit, cancel-in-progress: false}
+concurrency: {group: call-audit-publish, cancel-in-progress: false}   # own group: a queued publish must not replace a queued nightly run
 permissions: {contents: read}
 jobs:
   publish:

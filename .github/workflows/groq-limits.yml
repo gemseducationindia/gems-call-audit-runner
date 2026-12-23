@@ -1,0 +1,29 @@
+# Diagnostic: send one 10-second silent clip to each Groq Whisper model and print the rate-limit headers / 429 reason.
+# No call data is used or printed.
+name: Groq limits check
+on: {workflow_dispatch: {}}
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: {GROQ_API_KEY: "${{ secrets.GROQ_API_KEY }}"}
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import io, os, wave, json, secrets, urllib.request, urllib.error
+          b = io.BytesIO(); w = wave.open(b, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b"\0\0" * 16000 * 10); w.close()
+          for m in ["whisper-large-v3-turbo", "whisper-large-v3"]:
+              bd = secrets.token_hex(8); parts = []
+              for k, v in (("model", m), ("response_format", "json")):
+                  parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+              parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\n'.encode() + b.getvalue() + f"\r\n--{bd}--\r\n".encode())
+              req = urllib.request.Request("https://api.groq.com/openai/v1/audio/transcriptions", data=b"".join(parts), method="POST",
+                    headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"], "Content-Type": f"multipart/form-data; boundary={bd}", "User-Agent": "gems-limits-check"})
+              try:
+                  r = urllib.request.urlopen(req, timeout=60); h = r.headers; print(m, "OK")
+              except urllib.error.HTTPError as e:
+                  h = e.headers; print(m, "HTTP", e.code, e.read().decode()[:400])
+              for k, v in h.items():
+                  if k.lower().startswith("x-ratelimit") or k.lower() == "retry-after": print("  ", k, v)
+          PY
